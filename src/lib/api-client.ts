@@ -29,6 +29,86 @@ export interface ApiResponse<T = any> {
   timestamp?: string;
 }
 
+// 数据转换函数
+function transformBackendResource(backendResource: any): any {
+  // 处理tags字段 - 后端返回的是字符串数组，但格式有问题
+  let tags: string[] = [];
+  if (backendResource.tags && Array.isArray(backendResource.tags)) {
+    // 将所有tags合并成一个字符串，然后重新解析
+    const tagsString = backendResource.tags.join('');
+    try {
+      // 尝试解析JSON格式的tags
+      const parsedTags = JSON.parse(tagsString);
+      if (Array.isArray(parsedTags)) {
+        tags = parsedTags.filter(tag => typeof tag === 'string' && tag.trim());
+      }
+    } catch {
+      // 如果JSON解析失败，使用正则表达式提取标签
+      const matches = tagsString.match(/"([^"]+)"/g);
+      if (matches) {
+        tags = matches.map((match: string) => match.replace(/"/g, '').trim()).filter(Boolean);
+      }
+    }
+  }
+
+  // 生成默认的作者信息
+  const author = {
+    id: '1',
+    name: '系统管理员',
+    avatar: 'https://api.dicebear.com/7.x/avataaars/svg?seed=admin',
+    bio: '系统管理员',
+    verified: true,
+    resourceCount: 0,
+    followerCount: 0,
+  };
+
+  // 生成默认的统计信息
+  const stats = {
+    downloads: backendResource.downloads || 0,
+    views: backendResource.views || 0,
+    rating: backendResource.rating || 0,
+    reviewCount: backendResource.rating_count || 0,
+    favoriteCount: 0,
+  };
+
+  // 生成缩略图URL
+  const thumbnail = backendResource.images && Array.isArray(backendResource.images) && backendResource.images.length > 0 
+    ? backendResource.images[0] 
+    : `https://api.dicebear.com/7.x/shapes/svg?seed=${backendResource.id}`;
+
+  return {
+    id: backendResource.id?.toString() || '',
+    title: backendResource.title || '',
+    description: backendResource.description || '',
+    type: 'software' as const, // 默认类型
+    category: backendResource.category_name || '未分类',
+    thumbnail,
+    price: backendResource.price || 0,
+    originalPrice: backendResource.original_price || undefined,
+    downloadUrl: backendResource.download_url,
+    previewUrl: backendResource.preview_url,
+    author,
+    stats,
+    tags,
+    featured: backendResource.featured || false,
+    createdAt: backendResource.created_at || new Date().toISOString(),
+    updatedAt: backendResource.updated_at || new Date().toISOString(),
+  };
+}
+
+function transformBackendPagination(backendData: any): any {
+  return {
+    items: (backendData.list || []).map(transformBackendResource),
+    pagination: {
+      page: backendData.page || 1,
+      limit: backendData.size || 20,
+      total: backendData.total || 0,
+      totalPages: Math.ceil((backendData.total || 0) / (backendData.size || 20)),
+      hasMore: (backendData.page || 1) * (backendData.size || 20) < (backendData.total || 0),
+    },
+  };
+}
+
 export interface PaginationResponse<T> {
   items: T[];
   pagination: {
@@ -273,7 +353,18 @@ class ApiClient {
       sortOrder?: string;
       featured?: boolean;
     }) => {
-      return this.get<PaginationResponse<any> & { filters?: any }>('/resources', params);
+      const response = await this.get<any>('/resources', params);
+      
+      if (response.success && response.data) {
+        // 转换后端数据格式为前端期望的格式
+        const transformedData = transformBackendPagination(response.data);
+        return {
+          ...response,
+          data: transformedData,
+        };
+      }
+      
+      return response;
     },
 
     // 获取资源详情
@@ -293,11 +384,23 @@ class ApiClient {
       rating?: number;
       sortBy?: string;
     }) => {
-      return this.get<PaginationResponse<any> & {
-        query: string;
-        suggestions: string[];
-        searchTime: number;
-      }>('/resources/search', params);
+      const response = await this.get<any>('/resources/search', params);
+      
+      if (response.success && response.data) {
+        // 转换后端数据格式为前端期望的格式
+        const transformedData = transformBackendPagination(response.data);
+        return {
+          ...response,
+          data: {
+            ...transformedData,
+            query: params.q,
+            suggestions: [],
+            searchTime: 0,
+          },
+        };
+      }
+      
+      return response;
     },
 
     // 获取热门资源
